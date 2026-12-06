@@ -1,0 +1,27 @@
+.gradle/
+build/
+app/build/
+local.properties
+keystore.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+release/
+device-test/
+*.iml
+.idea/
+.DS_Store
+
+# Local personal drafts, AI handoff notes, and scratch previews
+.trae-html-share-packages/
+CN_Call_Guard_APK_方案.md
+CODEX_HANDOFF.md
+GROK_HANDOFF.md
+GROK_PROMPT.md
+MUSE_GITHUB_PUBLISH_HANDOFF.md
+clash-bypass-cn-apps.md
+hail-disable-list-without-google.json
+mvp-decisions/
+docs/2026-12-05-real-device-and-ui-audit.md
+*.html

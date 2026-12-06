@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CN Call Guard</string>
+    <string name="accessibility_service_label">CN Call Guard 来电页限定</string>
+    <string name="accessibility_service_description">仅在来电时判断当前窗口是否为三星来电页，用于把归属地提示限制在来电页面内。</string>
+</resources>

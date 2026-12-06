@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="page_background">#000000</color>
+    <color name="card_surface">#17171A</color>
+    <color name="primary_blue">#7687FF</color>
+    <color name="text_primary">#F5F5F7</color>
+</resources>
