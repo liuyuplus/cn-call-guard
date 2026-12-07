@@ -64,6 +64,8 @@ final class OverlayWindowController {
         DiagnosticsLog.info("Overlay dismissed by scheduled timer");
         dismissOnMain();
     };
+    private static final Runnable DISMISS_HARD_CLEANUP_RUNNABLE =
+            OverlayWindowController::forceRemoveStuckViewOnMain;
     private static final Runnable STATE_POLL_RUNNABLE = OverlayWindowController::pollStateOnMain;
     private static View currentView;
     private static WindowManager currentWindowManager;
@@ -216,15 +218,30 @@ final class OverlayWindowController {
     }
 
     static void reattachAccessibilityOverlay(AccessibilityService service, DecisionResult result, String reason) {
-        MAIN.post(() -> {
-            if (isAccessibilityOverlayShowing() && currentView != null && !dismissFadePending) {
-                bindOverlayContent(currentView, result);
-                currentResult = result;
-                DiagnosticsLog.info("Accessibility overlay content updated: " + safe(reason));
-                return;
-            }
-            showFromAccessibilityService(service, result, true, reason, null);
-        });
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            reattachAccessibilityOverlayOnMain(service, result, reason);
+            return;
+        }
+        MAIN.post(() -> reattachAccessibilityOverlayOnMain(service, result, reason));
+    }
+
+    private static void reattachAccessibilityOverlayOnMain(
+            AccessibilityService service,
+            DecisionResult result,
+            String reason
+    ) {
+        if (!hasActiveRingingCall(service)) {
+            DiagnosticsLog.info("Accessibility overlay reattach skipped: call no longer ringing");
+            return;
+        }
+        if (isAccessibilityOverlayShowing() && currentView != null && !dismissFadePending) {
+            bindOverlayContent(currentView, result);
+            currentResult = result;
+            DiagnosticsLog.info("Accessibility overlay content updated: " + safe(reason));
+            return;
+        }
+        int token = ++requestToken;
+        showFromAccessibilityServiceOnMain(service, result, true, reason, null, token);
     }
 
     /** Updates the live overlay text/icon in place without needing an AccessibilityService handle. */
@@ -248,25 +265,49 @@ final class OverlayWindowController {
             String reason,
             CallPagePlacement placement
     ) {
-        MAIN.post(() -> {
-            if (!force && isAccessibilityOverlayShowing()) {
-                return;
-            }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
             int token = ++requestToken;
-            if (force) {
-                DiagnosticsLog.info("Accessibility overlay reattach requested: " + safe(reason));
-            }
-            showOnMain(
-                    service,
-                    result,
-                    token,
-                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                    false,
-                    false,
-                    !force,
-                    placement
-            );
+            showFromAccessibilityServiceOnMain(service, result, force, reason, placement, token);
+            return;
+        }
+        MAIN.post(() -> {
+            int token = ++requestToken;
+            showFromAccessibilityServiceOnMain(service, result, force, reason, placement, token);
         });
+    }
+
+    private static void showFromAccessibilityServiceOnMain(
+            AccessibilityService service,
+            DecisionResult result,
+            boolean force,
+            String reason,
+            CallPagePlacement placement,
+            int token
+    ) {
+        if (!OverlayLifecycleGuard.shouldProceedWithShow(
+                token,
+                requestToken,
+                hasActiveRingingCall(service)
+        )) {
+            DiagnosticsLog.info("Accessibility overlay show skipped: stale token or call no longer ringing");
+            return;
+        }
+        if (!force && isAccessibilityOverlayShowing()) {
+            return;
+        }
+        if (force) {
+            DiagnosticsLog.info("Accessibility overlay reattach requested: " + safe(reason));
+        }
+        showOnMain(
+                service,
+                result,
+                token,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                false,
+                true,
+                !force,
+                placement
+        );
     }
 
     static void updateAccessibilityPlacement(CallPagePlacement placement) {
@@ -346,6 +387,11 @@ final class OverlayWindowController {
         if (dismissFadePending || !isAccessibilityOverlayShowing() || currentView == null) {
             return;
         }
+        if (currentContext != null && !hasActiveRingingCall(currentContext)) {
+            DiagnosticsLog.info("Fullscreen expand aborted: call no longer ringing");
+            dismissOnMain(false);
+            return;
+        }
         if (awaitingFullscreenReveal) {
             heldFullscreenPlacement = placement;
             return;
@@ -407,6 +453,11 @@ final class OverlayWindowController {
         if (!awaitingFullscreenReveal || dismissFadePending || !isAccessibilityOverlayShowing() || currentView == null) {
             return;
         }
+        if (currentContext != null && !hasActiveRingingCall(currentContext)) {
+            DiagnosticsLog.info("Fullscreen reveal aborted: call no longer ringing");
+            dismissOnMain(false);
+            return;
+        }
         CallPagePlacement target = placement != null ? placement : heldFullscreenPlacement;
         if (target == null) {
             target = CallPagePlacement.fullscreen();
@@ -437,11 +488,19 @@ final class OverlayWindowController {
         full.setScaleY(APPEAR_START_SCALE);
         full.setTranslationY(dp(root.getContext(), APPEAR_OFFSET_DP));
         full.setVisibility(View.VISIBLE);
+        final int token = requestToken;
         DiagnosticsLog.info("Revealing fullscreen card synced after system expansion");
         // Yield one VSync frame so any same-process Activity WindowStopped/destroySurfaces
         // burst finishes before Frame 0 of the 120Hz hardware-layered reveal begins.
         root.postOnAnimation(() -> {
-            if (root == currentView && !dismissFadePending && currentMode == CallPagePlacement.MODE_FULLSCREEN) {
+            if (OverlayLifecycleGuard.shouldStartAppearAnimation(
+                    false,
+                    token,
+                    requestToken,
+                    dismissFadePending,
+                    root == currentView,
+                    root.isAttachedToWindow()
+            ) && currentMode == CallPagePlacement.MODE_FULLSCREEN) {
                 startAppearAnimation(root, CallPagePlacement.MODE_FULLSCREEN, FULLSCREEN_APPEAR_DURATION_MS, revealInterpolator());
             }
         });
@@ -672,7 +731,8 @@ final class OverlayWindowController {
         incoming.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
             @Override
             public boolean onPreDraw() {
-                if (started[0] || generation != morphGeneration || incoming.getParent() == null) {
+                if (started[0] || generation != morphGeneration || dismissFadePending
+                        || root != currentView || incoming.getParent() == null) {
                     removePreDrawListener(incoming, this);
                     return true;
                 }
@@ -687,7 +747,7 @@ final class OverlayWindowController {
         root.requestLayout();
         // After the layout traversal. Do not start here: this runnable itself is before draw.
         root.post(() -> root.postOnAnimation(() -> {
-            if (generation != morphGeneration || started[0]) {
+            if (generation != morphGeneration || started[0] || dismissFadePending || root != currentView) {
                 return;
             }
             if (incoming.getParent() == null) {
@@ -727,7 +787,7 @@ final class OverlayWindowController {
     }
 
     private static void startHolderMorph(View incoming, View outgoing, int generation, boolean[] started) {
-        if (started[0] || generation != morphGeneration || incoming.getParent() == null) {
+        if (started[0] || generation != morphGeneration || dismissFadePending || incoming.getParent() == null) {
             return;
         }
         started[0] = true;
@@ -909,6 +969,10 @@ final class OverlayWindowController {
         return currentView != null && !dismissFadePending;
     }
 
+    static boolean hasAttachedView() {
+        return currentView != null;
+    }
+
     static boolean isAccessibilityOverlayShowing() {
         return currentView != null
                 && !dismissFadePending
@@ -1065,6 +1129,7 @@ final class OverlayWindowController {
         MAIN.removeCallbacks(DISMISS_RUNNABLE);
         MAIN.removeCallbacks(STATE_POLL_RUNNABLE);
         if (currentView == null || currentWindowManager == null) {
+            MAIN.removeCallbacks(DISMISS_HARD_CLEANUP_RUNNABLE);
             currentView = null;
             currentWindowManager = null;
             dismissFadePending = false;
@@ -1072,6 +1137,10 @@ final class OverlayWindowController {
             return;
         }
         if (dismissFadePending) {
+            // Never allow a second dismiss to silently drop if the earlier fade was interrupted.
+            if (!retreatUpward) {
+                removeCurrentView();
+            }
             return;
         }
         View fadingRoot = currentView;
@@ -1080,6 +1149,7 @@ final class OverlayWindowController {
             target = fadingRoot;
         }
         dismissFadePending = true;
+        morphGeneration++;
         cancelMorphAnimator();
         cancelFrameMotion();
         fadingRoot.animate().cancel();
@@ -1093,6 +1163,8 @@ final class OverlayWindowController {
                 : 0f;
         float endScale = retreatUpward ? 0.93f : 0.95f;
         long durationMs = retreatUpward ? DISMISS_FADE_MS : 120L;
+        MAIN.removeCallbacks(DISMISS_HARD_CLEANUP_RUNNABLE);
+        MAIN.postDelayed(DISMISS_HARD_CLEANUP_RUNNABLE, durationMs + 160L);
         runFrameMotion(
                 target,
                 durationMs,
@@ -1134,9 +1206,17 @@ final class OverlayWindowController {
             root.setAlpha(1f);
             return;
         }
+        final int token = requestToken;
         final boolean[] started = new boolean[] {false};
         Runnable launch = () -> {
-            if (started[0] || root != currentView || !root.isAttachedToWindow()) {
+            if (!OverlayLifecycleGuard.shouldStartAppearAnimation(
+                    started[0],
+                    token,
+                    requestToken,
+                    dismissFadePending,
+                    root == currentView,
+                    root.isAttachedToWindow()
+            )) {
                 return;
             }
             started[0] = true;
@@ -1256,6 +1336,7 @@ final class OverlayWindowController {
     private static void dismissOnMainImmediately() {
         cancelFullscreenMorphHold();
         MAIN.removeCallbacks(DISMISS_RUNNABLE);
+        MAIN.removeCallbacks(DISMISS_HARD_CLEANUP_RUNNABLE);
         MAIN.removeCallbacks(STATE_POLL_RUNNABLE);
         if (currentView != null) {
             currentView.animate().cancel();
@@ -1264,7 +1345,15 @@ final class OverlayWindowController {
         removeCurrentView();
     }
 
+    private static void forceRemoveStuckViewOnMain() {
+        if (currentView != null && dismissFadePending) {
+            DiagnosticsLog.warn("Overlay dismiss fade watchdog fired; removing stuck view");
+            removeCurrentView();
+        }
+    }
+
     private static void removeCurrentView() {
+        MAIN.removeCallbacks(DISMISS_HARD_CLEANUP_RUNNABLE);
         dismissFadePending = false;
         if (currentView == null || currentWindowManager == null) {
             currentView = null;
@@ -1313,15 +1402,24 @@ final class OverlayWindowController {
         }
         if (currentRequiresRingingState) {
             int state = currentCallState(currentContext);
-            if (state != TelephonyManager.CALL_STATE_RINGING) {
+            boolean activeMissing = currentWindowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                    && AppSettings.activeCallResult(currentContext) == null;
+            if (state != TelephonyManager.CALL_STATE_RINGING || activeMissing) {
                 String stateText = callStateText(state);
                 AppSettings.saveOverlayStatus(currentContext, "已移除：电话状态 " + stateText);
-                DiagnosticsLog.info("Overlay dismissed because polled call state is " + stateText);
+                DiagnosticsLog.info("Overlay dismissed because polled call state is " + stateText
+                        + (activeMissing ? " (active result cleared)" : ""));
                 dismissOnMain();
                 return;
             }
         }
         MAIN.postDelayed(STATE_POLL_RUNNABLE, STATE_POLL_MS);
+    }
+
+    private static boolean hasActiveRingingCall(Context context) {
+        return context != null
+                && AppSettings.activeCallResult(context) != null
+                && currentCallState(context) == TelephonyManager.CALL_STATE_RINGING;
     }
 
     static View createOverlayView(Context context, DecisionResult result) {

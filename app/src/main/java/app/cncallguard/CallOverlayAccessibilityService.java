@@ -312,7 +312,7 @@ public class CallOverlayAccessibilityService extends AccessibilityService {
                 probeSavedContactCallPage();
                 return;
             }
-            if (OverlayWindowController.isShowing()) {
+            if (OverlayWindowController.hasAttachedView() || OverlayWindowController.isFullscreenMorphHeld()) {
                 OverlayWindowController.dismiss();
             }
             resetCallTracking();
@@ -447,7 +447,7 @@ public class CallOverlayAccessibilityService extends AccessibilityService {
             return;
         }
         if (OverlayWindowController.isMorphingToFullscreen()) {
-            if (!locked && isCallLeaving(state) && OverlayWindowController.isShowing()) {
+            if (isCallLeaving(state) && OverlayWindowController.hasAttachedView()) {
                 OverlayWindowController.dismissNow();
                 scheduleRefresh(UNLOCKED_RINGING_REFRESH_MS);
                 return;
@@ -475,7 +475,7 @@ public class CallOverlayAccessibilityService extends AccessibilityService {
             return;
         }
         if (OverlayWindowController.isFullscreenMorphHeld()) {
-            if (!locked && isCallLeaving(state) && OverlayWindowController.isShowing()) {
+            if (isCallLeaving(state) && OverlayWindowController.hasAttachedView()) {
                 OverlayWindowController.cancelPendingFullscreenMorph();
                 OverlayWindowController.dismissNow();
                 scheduleRefresh(UNLOCKED_RINGING_REFRESH_MS);
@@ -502,7 +502,8 @@ public class CallOverlayAccessibilityService extends AccessibilityService {
 
         if (!locked) {
             if ((state == TelephonyManager.CALL_STATE_OFFHOOK || state == TelephonyManager.CALL_STATE_IDLE)
-                    && OverlayWindowController.isShowing()) {
+                    && (OverlayWindowController.hasAttachedView() || OverlayWindowController.isFullscreenMorphHeld())) {
+                OverlayWindowController.cancelPendingFullscreenMorph();
                 OverlayWindowController.dismissNow();
                 AppSettings.saveOverlayStatus(this, "已移除：电话状态 " + OverlayWindowController.callStateText(state));
                 DiagnosticsLog.info("Unlocked overlay dismissed because call state is "
@@ -633,6 +634,9 @@ public class CallOverlayAccessibilityService extends AccessibilityService {
             return;
         }
         if (OverlayWindowController.isMorphingToFullscreen()) {
+            if (isCallLeaving(state) && OverlayWindowController.hasAttachedView()) {
+                OverlayWindowController.dismissNow();
+            }
             scheduleRefresh(OverlayWindowController.isAccessibilityOverlayShowing()
                     ? STEADY_OVERLAY_REFRESH_MS
                     : VISIBLE_REFRESH_MS);
@@ -848,12 +852,14 @@ public class CallOverlayAccessibilityService extends AccessibilityService {
 
     private boolean isOnFullscreenCallPage() {
         List<AccessibilityWindowInfo> windows = snapshotWindows();
-        if (windows == null) {
+        if (windows == null || windows.isEmpty()) {
             return false;
         }
-        int largeMin = (int) (screenHeightApprox() * 0.5f);
+        int screenHeight = screenHeightApprox();
+        int largeMin = (int) (screenHeight * 0.5f);
+        ArrayList<OverlayLifecycleGuard.WindowLayer> layers = new ArrayList<>(windows.size());
         for (AccessibilityWindowInfo window : windows) {
-            if (window == null || isOwnAccessibilityOverlay(window)) {
+            if (window == null) {
                 continue;
             }
             Rect bounds = new Rect();
@@ -865,10 +871,20 @@ public class CallOverlayAccessibilityService extends AccessibilityService {
             if (bounds.height() < largeMin) {
                 continue;
             }
-            // getWindows is top-most first. The first large window is what the user is looking at.
-            return isInCallPackage(rootPackageName(window));
+            boolean isA11yOverlay = window.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY;
+            boolean isOwnOverlay = isOwnAccessibilityOverlay(window);
+            boolean isSystemWindow = window.getType() == AccessibilityWindowInfo.TYPE_SYSTEM;
+            String pkg = (isA11yOverlay || isOwnOverlay) ? null : rootPackageName(window);
+            layers.add(new OverlayLifecycleGuard.WindowLayer(
+                    pkg,
+                    bounds.height(),
+                    isA11yOverlay,
+                    isOwnOverlay,
+                    isSystemWindow,
+                    window.isFocused()
+            ));
         }
-        return false;
+        return OverlayLifecycleGuard.isFullscreenCallPageVisible(layers, screenHeight);
     }
 
     private boolean hasCompactInCallWindow() {
@@ -1057,7 +1073,9 @@ public class CallOverlayAccessibilityService extends AccessibilityService {
         }
         String activePackage = null;
         for (AccessibilityWindowInfo window : windows) {
-            if (isOwnAccessibilityOverlay(window)) {
+            if (window == null
+                    || window.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+                    || isOwnAccessibilityOverlay(window)) {
                 continue;
             }
             String packageName = rootPackageName(window);
@@ -1513,17 +1531,11 @@ public class CallOverlayAccessibilityService extends AccessibilityService {
     }
 
     private static boolean isInCallPackage(String packageName) {
-        return SAMSUNG_INCALL_UI.equals(packageName)
-                || SAMSUNG_DIALER.equals(packageName)
-                || SAMSUNG_TELEPHONY_UI.equals(packageName)
-                || AOSP_INCALL_UI.equals(packageName)
-                || TELECOM_UI.equals(packageName);
+        return OverlayLifecycleGuard.isInCallPackage(packageName);
     }
 
     private static boolean isSystemTransitionPackage(String packageName) {
-        return ANDROID_SYSTEM.equals(packageName)
-                || ANDROID_SYSTEM_UI.equals(packageName)
-                || SAMSUNG_BIOMETRICS.equals(packageName);
+        return OverlayLifecycleGuard.isSystemTransitionPackage(packageName);
     }
 
     private static String safe(String value) {
