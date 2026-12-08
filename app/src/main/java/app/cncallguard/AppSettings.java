@@ -33,7 +33,7 @@ final class AppSettings {
     }
 
     static boolean prefixOnlineFallbackEnabled(Context context) {
-        return prefs(context).getBoolean(KEY_PREFIX_ONLINE_FALLBACK, true);
+        return prefs(context).getBoolean(KEY_PREFIX_ONLINE_FALLBACK, false);
     }
 
     static void setPrefixOnlineFallbackEnabled(Context context, boolean enabled) {

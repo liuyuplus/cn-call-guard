@@ -119,7 +119,7 @@ public class MainActivity extends Activity {
         statusCard.addView(divider());
 
         notificationValue = hintText("");
-        statusCard.addView(hintRow("bell", "结果通知", notificationValue, this::requestNotificationPermission));
+        statusCard.addView(hintRow("bell", "通知权限", notificationValue, this::requestNotificationPermission));
         statusCard.addView(divider());
 
         overlayValue = hintText("");
@@ -526,8 +526,8 @@ public class MainActivity extends Activity {
 
     private String overlayServiceStatusText() {
         return CallOverlayAccessibilityService.isActive()
-                ? "来电页悬浮窗服务：运行中"
-                : "来电页悬浮窗服务：未运行！请到 设置 > 辅助功能 > 已安装的应用程序 中重开“CN Call Guard 来电页限定”（服务崩溃后系统不会自动恢复）";
+                ? "来电页限定服务：运行中"
+                : "来电页限定服务：未运行，请前往 设置 > 辅助功能 > 已安装的应用程序 重开「CN Call Guard 来电页限定」";
     }
 
     private String displayRawNumber(String rawNumber) {
@@ -591,7 +591,7 @@ public class MainActivity extends Activity {
     private void showPrivacyNote() {
         new AlertDialog.Builder(this)
                 .setTitle("隐私模式")
-                .setMessage("默认优先本机离线识别，不读取联系人、短信或通话记录。若开启「新号段联网补查」，仅在离线库未命中新手机号时发送前 7 位号段（后 4 位补 0000，绝不上传完整 11 位号码）查归属地并永久缓存到本地；可随时关闭恢复纯离线模式。来电判定只保存在本机并默认脱敏显示。")
+                .setMessage("默认纯离线识别，不读取联系人、短信或通话记录。若手动开启「新号段联网补查」，仅在离线库未命中新手机号时发送前 7 位号段（后 4 位补 0000，不上传完整 11 位号码）查归属地并缓存在本地；可随时关闭恢复纯离线模式。来电判定只保存在本机并默认脱敏显示。")
                 .setPositiveButton("知道了", null)
                 .show();
     }

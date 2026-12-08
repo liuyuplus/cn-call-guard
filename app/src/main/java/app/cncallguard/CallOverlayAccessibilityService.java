@@ -26,6 +26,7 @@ public class CallOverlayAccessibilityService extends AccessibilityService {
     private static final long PLACEMENT_BOUNDS_QUIET_MS = 60L;
     private static final long PLACEMENT_MORPH_QUIET_MS = 80L;
     private static final long IN_CALL_GRACE_MS = 650L;
+    private static final long FULLSCREEN_TRANSIENT_GRACE_MS = 280L;
     private static final long RECENT_IN_CALL_MS = 900L;
     private static final long UNLOCKED_CALL_PAGE_GRACE_MS = 350L;
     private static final long RECENT_SYSTEM_TRANSITION_MS = 900L;
@@ -72,6 +73,7 @@ public class CallOverlayAccessibilityService extends AccessibilityService {
     private Rect anchorBounds;
     private long lastBoundsChangeMillis;
     private long placementUnstableSinceMillis;
+    private long fullscreenMissingSinceMillis;
     private long lastInCallPerturbMillis;
     private boolean leftCallPage;
     private boolean confirmedCallPageSeen;
@@ -427,24 +429,48 @@ public class CallOverlayAccessibilityService extends AccessibilityService {
         int state = OverlayWindowController.currentCallState(this);
         boolean locked = OverlayWindowController.isDeviceLocked(this);
         if (OverlayWindowController.isShowingFullscreenCard()
-                && !OverlayWindowController.isMorphingToFullscreen()
-                && !isOnFullscreenCallPage()) {
-            // Only morph straight into a compact popup if the user did not swipe away to Launcher / another app.
-            // Otherwise retreat the fullscreen card smoothly so it never drags across home-screen icons.
-            CallPagePlacement compact = (!locked && !isForegroundAwayFromCall())
-                    ? immediateCompactPlacement()
-                    : null;
-            if (compact != null) {
-                OverlayWindowController.updateAccessibilityPlacement(compact);
-                scheduleRefresh(UNLOCKED_RINGING_REFRESH_MS);
+                && !OverlayWindowController.isMorphingToFullscreen()) {
+            boolean fullscreenVisible = isOnFullscreenCallPage();
+            if (fullscreenVisible) {
+                fullscreenMissingSinceMillis = 0L;
+            } else {
+                // Only morph straight into a compact popup if the user did not swipe away to Launcher / another app.
+                // Otherwise retreat the fullscreen card smoothly so it never drags across home-screen icons.
+                CallPagePlacement compact = (!locked && !isForegroundAwayFromCall())
+                        ? immediateCompactPlacement()
+                        : null;
+                if (compact != null) {
+                    fullscreenMissingSinceMillis = 0L;
+                    OverlayWindowController.updateAccessibilityPlacement(compact);
+                    scheduleRefresh(UNLOCKED_RINGING_REFRESH_MS);
+                    return;
+                }
+                boolean explicitNonCallCovering = isExplicitNonCallAppCoveringFullscreen();
+                if (!OverlayLifecycleGuard.shouldRetreatFullscreenCard(
+                        false,
+                        isCallLeaving(state),
+                        explicitNonCallCovering,
+                        fullscreenMissingSinceMillis,
+                        now,
+                        FULLSCREEN_TRANSIENT_GRACE_MS
+                )) {
+                    if (fullscreenMissingSinceMillis == 0L) {
+                        fullscreenMissingSinceMillis = now;
+                    }
+                    scheduleRefresh(UNLOCKED_RINGING_REFRESH_MS);
+                    return;
+                }
+                fullscreenMissingSinceMillis = 0L;
+                OverlayWindowController.dismissRetreat();
+                AppSettings.saveOverlayStatus(this, locked ? "已移除：锁屏来电已收起" : "已移除：已离开来电页");
+                DiagnosticsLog.info("Fullscreen card retreated because the call page is no longer in front, locked="
+                        + locked + ", explicitApp=" + explicitNonCallCovering + ", windows=" + windowsSummary());
+                invalidatePlacementBaseline();
+                scheduleRefresh(locked ? VISIBLE_REFRESH_MS : UNLOCKED_RINGING_REFRESH_MS);
                 return;
             }
-            OverlayWindowController.dismissRetreat();
-            AppSettings.saveOverlayStatus(this, locked ? "已移除：锁屏来电已收起" : "已移除：已离开来电页");
-            DiagnosticsLog.info("Fullscreen card retreated because the call page is no longer in front, locked=" + locked);
-            invalidatePlacementBaseline();
-            scheduleRefresh(locked ? VISIBLE_REFRESH_MS : UNLOCKED_RINGING_REFRESH_MS);
-            return;
+        } else {
+            fullscreenMissingSinceMillis = 0L;
         }
         if (OverlayWindowController.isMorphingToFullscreen()) {
             if (isCallLeaving(state) && OverlayWindowController.hasAttachedView()) {
@@ -556,12 +582,18 @@ public class CallOverlayAccessibilityService extends AccessibilityService {
                     scheduleRefresh(UNLOCKED_RINGING_REFRESH_MS);
                     return;
                 }
-                if (!OverlayWindowController.isAccessibilityOverlayShowing()) {
+                if (placement.mode == CallPagePlacement.MODE_FULLSCREEN && !isOnFullscreenCallPage()) {
+                    // Keep unlocked fullscreen show condition symmetric with the retreat check above
+                    // so a covering window never causes a show->retreat strobe loop.
+                    scheduleRefresh(UNLOCKED_RINGING_REFRESH_MS);
+                    return;
+                }
+                if (!OverlayWindowController.hasAttachedView()) {
                     OverlayWindowController.showFromAccessibilityService(this, result, placement);
                     reattachedAfterCallPageConfirmed = true;
                     AppSettings.saveOverlayStatus(this, "解锁来电：已在系统电话页请求无障碍悬浮窗 " + result.maskedNumber());
                     DiagnosticsLog.info("Unlocked call page confirmed; accessibility overlay requested for " + result.maskedNumber());
-                } else {
+                } else if (OverlayWindowController.isAccessibilityOverlayShowing()) {
                     if (!reattachedAfterCallPageConfirmed) {
                         OverlayWindowController.reattachAccessibilityOverlay(
                                 this,
@@ -615,12 +647,14 @@ public class CallOverlayAccessibilityService extends AccessibilityService {
         if (state == TelephonyManager.CALL_STATE_RINGING
                 && result.shouldNotify()
                 && isOnFullscreenCallPage()) {
-            if (!OverlayWindowController.isAccessibilityOverlayShowing()) {
+            if (!OverlayWindowController.hasAttachedView()) {
                 OverlayWindowController.showFromAccessibilityService(this, result);
                 if (callPage.confirmed) {
                     reattachedAfterCallPageConfirmed = true;
                 }
-            } else if (callPage.confirmed && !reattachedAfterCallPageConfirmed) {
+            } else if (OverlayWindowController.isAccessibilityOverlayShowing()
+                    && callPage.confirmed
+                    && !reattachedAfterCallPageConfirmed) {
                 OverlayWindowController.reattachAccessibilityOverlay(
                         this,
                         result,
@@ -851,12 +885,26 @@ public class CallOverlayAccessibilityService extends AccessibilityService {
     }
 
     private boolean isOnFullscreenCallPage() {
+        int screenWidth = screenWidthApprox();
+        int screenHeight = screenHeightApprox();
+        List<OverlayLifecycleGuard.WindowLayer> layers = collectLargeWindowLayers(screenWidth, screenHeight);
+        return OverlayLifecycleGuard.isFullscreenCallPageVisible(layers, screenWidth, screenHeight);
+    }
+
+    private boolean isExplicitNonCallAppCoveringFullscreen() {
+        int screenWidth = screenWidthApprox();
+        int screenHeight = screenHeightApprox();
+        List<OverlayLifecycleGuard.WindowLayer> layers = collectLargeWindowLayers(screenWidth, screenHeight);
+        return OverlayLifecycleGuard.isExplicitNonCallAppCovering(layers, screenWidth, screenHeight);
+    }
+
+    private List<OverlayLifecycleGuard.WindowLayer> collectLargeWindowLayers(int screenWidth, int screenHeight) {
         List<AccessibilityWindowInfo> windows = snapshotWindows();
         if (windows == null || windows.isEmpty()) {
-            return false;
+            return null;
         }
-        int screenHeight = screenHeightApprox();
-        int largeMin = (int) (screenHeight * 0.5f);
+        int minWidth = (int) (Math.max(1, screenWidth) * 0.5f);
+        int minHeight = (int) (Math.max(1, screenHeight) * 0.5f);
         ArrayList<OverlayLifecycleGuard.WindowLayer> layers = new ArrayList<>(windows.size());
         for (AccessibilityWindowInfo window : windows) {
             if (window == null) {
@@ -868,7 +916,7 @@ public class CallOverlayAccessibilityService extends AccessibilityService {
             } catch (RuntimeException exception) {
                 continue;
             }
-            if (bounds.height() < largeMin) {
+            if (bounds.width() < minWidth || bounds.height() < minHeight) {
                 continue;
             }
             boolean isA11yOverlay = window.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY;
@@ -877,6 +925,7 @@ public class CallOverlayAccessibilityService extends AccessibilityService {
             String pkg = (isA11yOverlay || isOwnOverlay) ? null : rootPackageName(window);
             layers.add(new OverlayLifecycleGuard.WindowLayer(
                     pkg,
+                    bounds.width(),
                     bounds.height(),
                     isA11yOverlay,
                     isOwnOverlay,
@@ -884,7 +933,7 @@ public class CallOverlayAccessibilityService extends AccessibilityService {
                     window.isFocused()
             ));
         }
-        return OverlayLifecycleGuard.isFullscreenCallPageVisible(layers, screenHeight);
+        return layers;
     }
 
     private boolean hasCompactInCallWindow() {
@@ -1519,6 +1568,7 @@ public class CallOverlayAccessibilityService extends AccessibilityService {
         anchorBounds = null;
         lastBoundsChangeMillis = 0L;
         placementUnstableSinceMillis = 0L;
+        fullscreenMissingSinceMillis = 0L;
         lastInCallPerturbMillis = 0L;
         leftCallPage = false;
         confirmedCallPageSeen = false;

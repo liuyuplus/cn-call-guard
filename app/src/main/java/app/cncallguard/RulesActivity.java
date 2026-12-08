@@ -43,7 +43,7 @@ public class RulesActivity extends Activity {
         body.addView(blockSection);
 
         LinearLayout note = card();
-        note.addView(infoRow(R.drawable.list_icon_policy, "安全策略", "当前版本始终仅提示，不会自动拒接电话。真实拦截动作会在你确认后再打开。"));
+        note.addView(infoRow(R.drawable.list_icon_policy, "安全策略", "当前版本始终仅提示，不会自动拒接或挂断电话。"));
         body.addView(note);
 
         refreshRules();

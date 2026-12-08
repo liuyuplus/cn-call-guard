@@ -46,22 +46,29 @@ final class OverlayLifecycleGuard {
      * Determines whether a fullscreen in-call UI window is visible to the user
      * in a top-to-bottom AccessibilityWindowInfo list.
      *
-     * Skips non-blocking overlay layers (other accessibility overlays, transient
-     * null-package surfaces, and unfocused system scrim/keyguard windows such as
-     * One UI 9 lockscreen/blur layers), while immediately returning false when
-     * another app (e.g. Launcher) or a focused system panel (e.g. Notification
-     * Shade) covers the screen.
+     * Requires a blocking window to cover at least 50% of both screen width and
+     * height so tall narrow edge-gesture strips (Samsung Edge Panel, One Hand
+     * Operation+, sidebars) never falsely occlude the fullscreen call page.
+     * Also skips other accessibility overlays, transient null-package surfaces,
+     * and unfocused TYPE_SYSTEM layers (such as One UI 9 scrim/keyguard/helper
+     * overlays), while returning false when another app (e.g. Launcher) or a
+     * focused system panel (e.g. Notification Shade) covers the screen.
      */
-    static boolean isFullscreenCallPageVisible(List<WindowLayer> topToBottom, int screenHeightPx) {
+    static boolean isFullscreenCallPageVisible(
+            List<WindowLayer> topToBottom,
+            int screenWidthPx,
+            int screenHeightPx
+    ) {
         if (topToBottom == null || topToBottom.isEmpty()) {
             return false;
         }
-        int largeMin = (int) (Math.max(1, screenHeightPx) * 0.5f);
+        int minWidth = (int) (Math.max(1, screenWidthPx) * 0.5f);
+        int minHeight = (int) (Math.max(1, screenHeightPx) * 0.5f);
         for (WindowLayer layer : topToBottom) {
             if (layer == null || layer.ownOverlay || layer.accessibilityOverlay) {
                 continue;
             }
-            if (layer.heightPx < largeMin) {
+            if (layer.widthPx < minWidth || layer.heightPx < minHeight) {
                 continue;
             }
             if (isInCallPackage(layer.packageName)) {
@@ -70,12 +77,71 @@ final class OverlayLifecycleGuard {
             if (layer.packageName == null || layer.packageName.isEmpty()) {
                 continue;
             }
-            if (layer.systemWindow && !layer.focused && isSystemTransitionPackage(layer.packageName)) {
+            if (layer.systemWindow && !layer.focused) {
                 continue;
             }
             return false;
         }
         return false;
+    }
+
+    /**
+     * Returns true when a real non-call application window (such as Launcher or
+     * another app) is covering the screen above any in-call window, warranting
+     * an immediate 0ms retreat instead of waiting out transient system-UI noise.
+     */
+    static boolean isExplicitNonCallAppCovering(
+            List<WindowLayer> topToBottom,
+            int screenWidthPx,
+            int screenHeightPx
+    ) {
+        if (topToBottom == null || topToBottom.isEmpty()) {
+            return false;
+        }
+        int minWidth = (int) (Math.max(1, screenWidthPx) * 0.5f);
+        int minHeight = (int) (Math.max(1, screenHeightPx) * 0.5f);
+        for (WindowLayer layer : topToBottom) {
+            if (layer == null || layer.ownOverlay || layer.accessibilityOverlay) {
+                continue;
+            }
+            if (layer.widthPx < minWidth || layer.heightPx < minHeight) {
+                continue;
+            }
+            if (isInCallPackage(layer.packageName)) {
+                return false;
+            }
+            if (layer.packageName == null || layer.packageName.isEmpty()) {
+                continue;
+            }
+            if (layer.systemWindow && !layer.focused) {
+                continue;
+            }
+            return !isSystemTransitionPackage(layer.packageName);
+        }
+        return false;
+    }
+
+    /**
+     * Decides whether an active fullscreen overlay card should retreat now.
+     * Call exit or switching to Launcher/another app retreats immediately (0ms);
+     * transient SystemUI / biometrics focus flickers must persist for at least
+     * transientGraceMs before retreating to prevent rapid flashing.
+     */
+    static boolean shouldRetreatFullscreenCard(
+            boolean fullscreenVisible,
+            boolean callLeaving,
+            boolean explicitNonCallCovering,
+            long missingSinceMillis,
+            long nowMillis,
+            long transientGraceMs
+    ) {
+        if (fullscreenVisible) {
+            return false;
+        }
+        if (callLeaving || explicitNonCallCovering) {
+            return true;
+        }
+        return missingSinceMillis > 0L && nowMillis - missingSinceMillis >= transientGraceMs;
     }
 
     static boolean isInCallPackage(String packageName) {
@@ -94,6 +160,7 @@ final class OverlayLifecycleGuard {
 
     static final class WindowLayer {
         final String packageName;
+        final int widthPx;
         final int heightPx;
         final boolean accessibilityOverlay;
         final boolean ownOverlay;
@@ -102,6 +169,7 @@ final class OverlayLifecycleGuard {
 
         WindowLayer(
                 String packageName,
+                int widthPx,
                 int heightPx,
                 boolean accessibilityOverlay,
                 boolean ownOverlay,
@@ -109,6 +177,7 @@ final class OverlayLifecycleGuard {
                 boolean focused
         ) {
             this.packageName = packageName;
+            this.widthPx = widthPx;
             this.heightPx = heightPx;
             this.accessibilityOverlay = accessibilityOverlay;
             this.ownOverlay = ownOverlay;

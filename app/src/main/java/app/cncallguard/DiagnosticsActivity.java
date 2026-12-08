@@ -54,7 +54,7 @@ public class DiagnosticsActivity extends Activity {
         LinearLayout roleCard = card();
         roleCard.addView(statusRow("系统电话应用", dialerRoleStatus(), this::openDefaultApps));
         roleCard.addView(divider());
-        roleCard.addView(statusRow("来电筛选角色", roleStatus(), this::openDefaultApps));
+        roleCard.addView(statusRow("来电筛选授权", roleStatus(), this::openDefaultApps));
         roleCard.addView(divider());
         roleCard.addView(statusRow("通知权限", notificationStatus(), this::openAppDetails));
         roleCard.addView(divider());
@@ -198,7 +198,9 @@ public class DiagnosticsActivity extends Activity {
                 + "Offline DB bytes: " + status.databaseBytes + "\n"
                 + "Marked numbers: " + status.markedCount + "\n"
                 + "Common numbers: " + status.commonCount + "\n"
-                + "MVNO prefixes: " + status.mvnoCount + "\n";
+                + "MVNO prefixes: " + status.mvnoCount + "\n"
+                + "\nRecent trace (sanitized):\n"
+                + DiagnosticsLog.recentEntriesText() + "\n";
     }
 
     private String deviceLabel() {
